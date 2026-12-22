@@ -330,9 +330,10 @@ fn column(host: &mut impl PanelHost, ui: &mut Ui, dock: Dock) {
     ui.allocate_rect(rect, Sense::hover());
 }
 
-/// Height of a `Fit::Stretch` body: the column without the other panels, never less than the user asked for.
-fn stretched_height(column_height: f32, taken_by_others: f32, own_chrome: f32, asked: f32) -> f32 {
-    (column_height - taken_by_others - own_chrome).max(asked)
+/// What each `Fit::Stretch` body gets above the height the user asked for: an equal part of what is left. It does not depend
+/// on the heights the stretched panels had, or two of them would chase each other from frame to frame.
+fn stretch(column_height: f32, taken: f32, stretched_panels: usize) -> f32 {
+    ((column_height - taken) / stretched_panels.max(1) as f32).max(0.0)
 }
 
 fn column_inner(host: &mut impl PanelHost, ui: &mut Ui, dock: Dock, column_height: f32) {
@@ -345,7 +346,18 @@ fn column_inner(host: &mut impl PanelHost, ui: &mut Ui, dock: Dock, column_heigh
         // content never widens the column: long texts get cut
         ui.set_max_width(width);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        for panel in host.panels().open_panels_in(dock) {
+        let panels = host.panels().open_panels_in(dock);
+        let (mut taken, mut stretched_panels) = (0.0, 0);
+        for &panel in &panels {
+            let state = *host.panels().state(panel);
+            if host.panel_fit(panel) == Fit::Stretch && !state.collapsed {
+                taken += TITLE_HEIGHT + state.height + host.panel_footer_height(panel) + HANDLE_HEIGHT;
+                stretched_panels += 1;
+            } else {
+                taken += last_heights.iter().find(|last| last.0 == panel).map_or(0.0, |last| last.1);
+            }
+        }
+        for panel in panels {
             let state = *host.panels().state(panel);
             let top = ui.cursor().top();
             title_strip(host, ui, panel);
@@ -353,14 +365,9 @@ fn column_inner(host: &mut impl PanelHost, ui: &mut Ui, dock: Dock, column_heigh
                 heights.push((panel, ui.cursor().top() - top));
                 continue;
             }
-            let stretch = host.panel_fit(panel) == Fit::Stretch;
-            let body_height = if stretch {
-                let others = last_heights.iter().filter(|other| other.0 != panel).map(|other| other.1).sum();
-                stretched_height(column_height, others, TITLE_HEIGHT + host.panel_footer_height(panel) + HANDLE_HEIGHT, state.height)
-            } else {
-                state.height
-            };
-            let area = egui::ScrollArea::vertical().id_salt(panel).auto_shrink([false, !stretch]).max_height(body_height).min_scrolled_height(body_height);
+            let is_stretched = host.panel_fit(panel) == Fit::Stretch;
+            let body_height = if is_stretched { state.height + stretch(column_height, taken, stretched_panels) } else { state.height };
+            let area = egui::ScrollArea::vertical().id_salt(panel).auto_shrink([false, !is_stretched]).max_height(body_height).min_scrolled_height(body_height);
             area.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 host.panel_body(ui, panel);
@@ -592,7 +599,8 @@ fn window_contents(host: &mut impl PanelHost, ui: &mut Ui, panel: PanelId) -> Op
 mod tests {
     use super::*;
 
-    struct Host(Panels);
+    /// And its stretched panels.
+    struct Host(Panels, &'static [PanelId]);
     impl PanelHost for Host {
         fn panels(&mut self) -> &mut Panels {
             &mut self.0
@@ -604,7 +612,7 @@ mod tests {
             message(ui, self.panel_title(panel));
         }
         fn panel_fit(&self, panel: PanelId) -> Fit {
-            if panel == 1 { Fit::Stretch } else { Fit::Scroll }
+            if self.1.contains(&panel) { Fit::Stretch } else { Fit::Scroll }
         }
     }
 
@@ -647,7 +655,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         egui_extras::install_image_loaders(&ctx);
-        let mut host = Host(three_panels());
+        let mut host = Host(three_panels(), &[1]);
         let frame = |host: &mut Host| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), ..Default::default() };
             let mut strips = Vec::new();
@@ -666,5 +674,12 @@ mod tests {
             frame(&mut host);
             assert!(host.0.state(1).open && host.0.state(1).dock == dock, "{dock:?}");
         }
+        // two of them share what is left, the same at each frame
+        let mut host = Host(three_panels(), &[1, 2]);
+        host.0.state_mut(2).height = 160.0;
+        let frames: Vec<_> = (0..5).map(|_| frame(&mut host)).collect();
+        assert!(frames[1..].iter().all(|strips| *strips == frames[1]));
+        let tops: Vec<f32> = frames[4].iter().map(|strip| strip.2.top()).collect();
+        assert!((tops[2] - tops[1] + 60.0 - (700.0 - tops[2])).abs() < 2.0, "{tops:?}");
     }
 }
