@@ -49,12 +49,19 @@ pub fn read_osm(text: &str) -> Result<DataSet> {
             _ => continue,
         };
         match element.name().as_ref() {
-            "osm" => for_each_attribute(element, |key, value| match key {
-                "upload" if value == "never" || value == "false" => dataset.upload_allowed = false,
-                "pending_changeset" => dataset.pending_changeset = value.parse().ok(),
-                "server" if !value.is_empty() => dataset.server = Some(value.into_owned()),
-                _ => {}
-            })?,
+            "osm" => {
+                let (mut address, mut world) = (None, None);
+                for_each_attribute(element, |key, value| match key {
+                    "upload" if value == "never" || value == "false" => dataset.upload_allowed = false,
+                    "pending_changeset" => dataset.pending_changeset = value.parse().ok(),
+                    "server" if !value.is_empty() => address = Some(value.into_owned()),
+                    "world" if !value.is_empty() => world = Some(value.into_owned()),
+                    _ => {}
+                })?;
+                if address.is_some() || world.is_some() {
+                    dataset.server = Some(ServerMark { address: address.unwrap_or_default(), world });
+                }
+            }
             "bounds" => {
                 let (mut min_lat, mut min_lon, mut max_lat, mut max_lon) = (0.0, 0.0, 0.0, 0.0);
                 for_each_attribute(element, |key, value| {
@@ -249,7 +256,10 @@ pub fn write_osm(dataset: &DataSet) -> String {
         let _ = write!(xml, " pending_changeset='{changeset}'");
     }
     if let Some(server) = &dataset.server {
-        let _ = write!(xml, " server='{}'", escape_xml(server));
+        let _ = write!(xml, " server='{}'", escape_xml(&server.address));
+        if let Some(world) = &server.world {
+            let _ = write!(xml, " world='{}'", escape_xml(world));
+        }
     }
     xml.push_str(">\n");
     for bounds in &dataset.bounds {
@@ -320,22 +330,32 @@ mod tests {
     #[test]
     fn data_stays_tied_to_its_server() {
         let numbered = "<osm><node id='1' version='1' lat='1' lon='1'/></osm>";
-        let of = |server: Option<&str>| DataSet { server: server.map(str::to_string), ..read_osm(numbered).unwrap() };
+        let mark = |address: &str, world: Option<&str>| ServerMark { address: address.into(), world: world.map(str::to_string) };
+        let of = |address: Option<&str>| DataSet { server: address.map(|address| mark(address, None)), ..read_osm(numbered).unwrap() };
+        let of_world = |address: &str, world: &str| DataSet { server: Some(mark(address, Some(world))), ..read_osm(numbered).unwrap() };
         let new = || read_osm("<osm><node id='-1' lat='1' lon='1'/></osm>").unwrap();
-        assert_eq!((new().origin(), of(None).origin(), of(Some("http://a")).origin()), (Origin::New, Origin::Unknown, Origin::Server("http://a")));
+        assert_eq!((new().origin(), of(None).origin(), of(Some("http://a")).origin()), (Origin::New, Origin::Unknown, Origin::Server(&mark("http://a", None))));
         // a new relation with a member of the server
         assert_eq!(read_osm("<osm><relation id='-1'><member type='way' ref='7' role=''/></relation></osm>").unwrap().origin(), Origin::Unknown);
         // it survives a save, whatever the address holds
-        assert_eq!(read_osm(&write_osm(&of(Some("http://a/'&<")))).unwrap().origin(), Origin::Server("http://a/'&<"));
+        assert_eq!(read_osm(&write_osm(&of(Some("http://a/'&<")))).unwrap().origin(), Origin::Server(&mark("http://a/'&<", None)));
+        let again = read_osm(&write_osm(&of_world("http://a", "0123"))).unwrap().server.unwrap();
+        assert_eq!((again.address.as_str(), again.world.as_deref()), ("http://a", Some("0123")));
         assert_eq!(read_osm(&write_osm(&of(None))).unwrap().origin(), Origin::Unknown);
         for merge in [|mine: &mut DataSet, other: &DataSet| drop(mine.merge(other, None)), |mine: &mut DataSet, other: &DataSet| drop(mine.merge_layer(other))] {
             let merged = |mut mine: DataSet, other: DataSet| {
                 merge(&mut mine, &other);
                 (mine.server, mine.upload_allowed)
             };
-            assert_eq!(merged(new(), of(Some("http://a"))), (Some("http://a".into()), true));
-            assert_eq!(merged(of(Some("http://a")), new()), (Some("http://a".into()), true));
-            assert_eq!(merged(of(Some("http://a")), of(Some("http://a"))), (Some("http://a".into()), true));
+            let a = || Some(mark("http://a", None));
+            assert_eq!(merged(new(), of(Some("http://a"))), (a(), true));
+            assert_eq!(merged(of(Some("http://a")), new()), (a(), true));
+            assert_eq!(merged(of(Some("http://a")), of(Some("http://a"))), (a(), true));
+            // the same world elsewhere is the same, at its new address; another one at the same address is not
+            let (moved, allowed) = merged(of_world("http://a", "1"), of_world("http://b", "1"));
+            assert_eq!((moved.unwrap().address.as_str(), allowed), ("http://b", true));
+            assert!(!merged(of_world("http://a", "1"), of_world("http://a", "2")).1);
+            assert!(!merged(of_world("http://a", "1"), of(Some("http://a"))).1);
             // what is not known stays so; two servers never go anywhere
             assert_eq!(merged(of(None), of(Some("http://a"))), (None, true));
             assert_eq!(merged(of(Some("http://a")), of(None)), (None, true));

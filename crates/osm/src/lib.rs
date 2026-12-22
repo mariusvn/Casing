@@ -229,9 +229,9 @@ pub struct DataSet {
     /// Changeset of an upload whose outcome is unknown (timeout): uploading again could apply it twice.
     /// Saved in the file so that it survives a restart.
     pub pending_changeset: Option<u64>,
-    /// Address of the server the objects come from, which gave them their numbers (`api::Server::identity`): on another
-    /// one the same numbers are other objects. Saved in the file. See `origin`.
-    pub server: Option<String>,
+    /// The server the objects come from, which gave them their numbers: on another one the same numbers are other
+    /// objects. Saved in the file. See `origin`.
+    pub server: Option<ServerMark>,
     /// Bumped when the data set is rebuilt wholesale (load, big merge): caches start over.
     pub generation: u64,
     /// Bumped by each merge of downloaded data (validation results go stale).
@@ -242,12 +242,34 @@ pub struct DataSet {
     pub refused_edits: u64,
 }
 
+/// What data remembers of the server it comes from.
+#[derive(Clone, Debug)]
+pub struct ServerMark {
+    /// Where the server was the last time (`api::Server::identity`), for people to recognise it.
+    pub address: String,
+    /// The identity of its data, for the servers that have one (landleft): the same address may serve another world
+    /// tomorrow, and the same world be served elsewhere.
+    pub world: Option<String>,
+}
+
+/// The world decides; the address only when neither has one. A server that began to say its world, or stopped, is not
+/// known to be the same.
+impl PartialEq for ServerMark {
+    fn eq(&self, other: &ServerMark) -> bool {
+        match (&self.world, &other.world) {
+            (Some(mine), Some(theirs)) => mine == theirs,
+            (None, None) => self.address == other.address,
+            _ => false,
+        }
+    }
+}
+
 /// Where the numbered objects of a data set come from.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Origin<'a> {
     /// Everything was made here: it may go to any server.
     New,
-    Server(&'a str),
+    Server(&'a ServerMark),
     /// From a file that does not say (other programs, versions that did not write it).
     Unknown,
 }

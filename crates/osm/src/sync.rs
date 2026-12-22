@@ -80,8 +80,10 @@ impl DataSet {
         let joined = match (self.origin(), other.origin()) {
             (_, Origin::New) => return,
             (Origin::New, _) => other.server.clone(),
-            (Origin::Server(mine), Origin::Server(theirs)) => {
-                self.upload_allowed &= mine == theirs;
+            // the newest address of the same world
+            (Origin::Server(mine), Origin::Server(theirs)) if mine == theirs => other.server.clone(),
+            (Origin::Server(_), Origin::Server(_)) => {
+                self.upload_allowed = false;
                 return;
             }
             (Origin::Unknown, _) | (_, Origin::Unknown) => None,

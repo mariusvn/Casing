@@ -3,6 +3,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("<p>Login refused. You can close this tab.</p>", "<p>Connexion refusée. Vous pouvez fermer cet onglet.</p>"),
     ("<p>Unexpected answer (invalid state). Log in again from {program}.</p>", "<p>Réponse inattendue (état invalide). Relancez la connexion depuis {program}.</p>"),
     ("OSM test server", "serveur de test OSM"),
+    ("another world is served at this address now", "un autre monde est maintenant servi à cette adresse"),
     ("answer without access_token", "réponse sans access_token"),
     ("area too large for the API (max {max_area} square degrees): zoom in", "zone trop grande pour l'API (max {max_area} degré²) : zoomez davantage"),
     ("authorization answer without a code", "réponse d'autorisation sans code"),
@@ -47,6 +48,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("unreadable changeset number", "numéro de groupe de modifications illisible"),
     ("upload", "envoi"),
     ("user profile", "profil utilisateur"),
+    ("your login on {server} is no longer valid: log in again", "votre connexion à {server} n'est plus valable : reconnectez-vous"),
     ("{count} changes: the API accepts {max} per changeset", "{count} modifications : l'API en accepte {max} par groupe de modifications"),
     ("{operation}: the server answered {status} — {body}", "{operation} : le serveur a répondu {status} — {body}"),
 ];
