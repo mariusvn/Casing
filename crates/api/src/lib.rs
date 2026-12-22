@@ -25,29 +25,138 @@ pub struct Server {
     /// API root (…/api/0.6 is appended).
     pub api: String,
     pub client_id: String,
+    /// openstreetmap.org's, until a program puts there what `capabilities` read.
+    pub limits: Limits,
 }
+
+/// What a server accepts at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limits {
+    /// Area of one download, in square degrees.
+    pub area: f64,
+    pub way_nodes: usize,
+    /// Objects in one changeset.
+    pub changes: usize,
+}
+
+impl Default for Limits {
+    /// openstreetmap.org's.
+    fn default() -> Limits {
+        Limits { area: 0.25, way_nodes: 2000, changes: 10_000 }
+    }
+}
+
+/// A personal address ("http://host/k/<key>") as the server's own address and the key, which is a secret.
+fn split_key(root: &str) -> (&str, Option<&str>) {
+    match root.rsplit_once('/').and_then(|(before, key)| Some((before.strip_suffix("/k")?, key))) {
+        Some((server, key)) => (server, Some(key)),
+        None => (root, None),
+    }
+}
+
+/// A text from a server or a web page, short enough to be shown and without the characters that disguise it.
+fn plain_text(text: &str) -> String {
+    let is_shown = |c: &char| !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    text.chars().filter(is_shown).take(60).collect::<String>().trim().to_string()
+}
+
+const PRODUCTION_WEB: &str = "https://www.openstreetmap.org";
+const DEV_URL: &str = "https://master.apis.dev.openstreetmap.org";
 
 impl Server {
     /// openstreetmap.org, with the client id the program is registered under there.
     pub fn production(client_id: &str) -> Server {
-        Server { name: "openstreetmap.org".into(), web: "https://www.openstreetmap.org".into(), api: "https://api.openstreetmap.org".into(), client_id: client_id.into() }
+        Server { name: "openstreetmap.org".into(), web: PRODUCTION_WEB.into(), api: "https://api.openstreetmap.org".into(), client_id: client_id.into(), limits: Limits::default() }
     }
 
     /// The development server: same software, throwaway data.
     pub fn dev(client_id: &str) -> Server {
-        let dev_url = "https://master.apis.dev.openstreetmap.org".to_string();
-        Server { name: i18n::tr!("OSM test server").into(), web: dev_url.clone(), api: dev_url, client_id: client_id.into() }
+        Server { name: i18n::tr!("OSM test server").into(), web: DEV_URL.into(), api: DEV_URL.into(), client_id: client_id.into(), limits: Limits::default() }
     }
 
     /// A server on this machine (tests), e.g. http://127.0.0.1:9077
     pub fn local(base: &str) -> Server {
-        Server { name: i18n::tr!("local server {base}", base = base), web: base.into(), api: base.into(), client_id: "local".into() }
+        Server { name: i18n::tr!("local server {base}", base = base), web: base.into(), api: base.into(), client_id: "local".into(), limits: Limits::default() }
+    }
+
+    /// Someone's own server (landleft or another), at an address typed or copied: "http://host:8080", with or without
+    /// "/api" or "/api/0.6" after it, or a personal address "http://host:8080/k/<key>/api". `client_id`: "" for
+    /// landleft's. `name` only comes with the address, never instead of it: anyone can give any name.
+    pub fn private(address: &str, client_id: &str, name: &str) -> Result<Server> {
+        let (scheme, rest) = address.trim().split_once("://").unwrap_or_default();
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme != "http" && scheme != "https" {
+            bail!(i18n::tr!("the address must start with http:// or https://"));
+        }
+        let read = || {
+            let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+            // nothing else is let through ("@" above all), so that no other reader of this address sees another host in it
+            let (host, port) = match host.strip_prefix('[') {
+                Some(ipv6) => {
+                    let (ipv6, port) = ipv6.split_once(']')?;
+                    (format!("[{}]", ipv6.parse::<std::net::Ipv6Addr>().ok()?), port)
+                }
+                None => {
+                    let (host, port) = host.split_at(host.find(':').unwrap_or(host.len()));
+                    let is_name = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+                    let host = is_name.then(|| host.to_ascii_lowercase())?;
+                    // one server, not two; and Windows loses two seconds on "localhost" at each request, trying IPv6 first
+                    (if host == "localhost" && scheme == "http" { "127.0.0.1".to_string() } else { host }, port)
+                }
+            };
+            let port = match port.strip_prefix(':') {
+                Some(port) if port.bytes().all(|byte| byte.is_ascii_digit()) => Some(port.parse::<u16>().ok().filter(|&port| port != 0)?),
+                None if port.is_empty() => None,
+                _ => return None,
+            };
+            let port = port.filter(|&port| port != if scheme == "http" { 80 } else { 443 }).map(|port| format!(":{port}")).unwrap_or_default();
+            let path = path.trim_end_matches('/');
+            let is_plain = |part: &str| !part.is_empty() && part != "." && part != ".." && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '~'));
+            if !path.is_empty() && !path.split('/').all(is_plain) {
+                return None;
+            }
+            let root = if path.is_empty() { format!("{host}{port}") } else { format!("{host}{port}/{path}") };
+            let root = root.strip_suffix("/api/0.6").or(root.strip_suffix("/api")).unwrap_or(&root);
+            Some(format!("{scheme}://{root}"))
+        };
+        let api = read().ok_or_else(|| anyhow!(i18n::tr!("this is not the address of a server")))?;
+        let web = split_key(&api).0.to_string();
+        let shown_address = web.split("://").nth(1).unwrap_or_default();
+        let name = match plain_text(name) {
+            name if name.is_empty() => shown_address.to_string(),
+            name => format!("{name} ({shown_address})"),
+        };
+        let client_id = if client_id.trim().is_empty() { "local" } else { client_id.trim() };
+        Ok(Server { name, web, api, client_id: client_id.into(), limits: Limits::default() })
+    }
+
+    /// What tells this server from the others: its address, the same for all its users and without any key. Kept with
+    /// the data that comes from it (`osm::DataSet::server`).
+    pub fn identity(&self) -> String {
+        split_key(self.api.trim_end_matches('/')).0.to_string()
+    }
+
+    /// The key of a personal address: whoever has it is logged in.
+    pub fn key(&self) -> Option<&str> {
+        split_key(self.api.trim_end_matches('/')).1
+    }
+
+    /// openstreetmap.org or its test server.
+    pub fn is_openstreetmap(&self) -> bool {
+        self.web == PRODUCTION_WEB || self.web == DEV_URL
+    }
+
+    /// Where a browser shows "changeset/7" or "way/5/history". A private server may have no website: its API answers.
+    pub fn page(&self, path: &str) -> String {
+        let web = self.web.trim_end_matches('/');
+        if self.is_openstreetmap() { format!("{web}/{path}") } else { format!("{web}/api/0.6/{path}") }
     }
 
     /// Only loopback hosts: automated runs may upload there and nowhere else.
     pub fn is_local(&self) -> bool {
         let host_of = |url: &str| url.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("").to_string();
-        [&self.web, &self.api].iter().all(|url| matches!(host_of(url).as_str(), "127.0.0.1" | "localhost" | "[::1]"))
+        // "http://127.0.0.1:80@example.org" leads to example.org
+        [&self.web, &self.api].iter().all(|url| !url.contains('@') && matches!(host_of(url).as_str(), "127.0.0.1" | "localhost" | "[::1]"))
     }
 
     fn url(&self, path: &str) -> String {
@@ -78,6 +187,86 @@ fn success_body(operation: &str, (status, text): (u16, String)) -> Result<String
     } else {
         bail!(i18n::tr!("{operation}: the server answered {status} — {body}", operation = operation, status = status, body = text.trim()))
     }
+}
+
+// ---------------- about the server ----------------
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Capabilities {
+    /// The program that answers, "" if it does not say.
+    pub generator: String,
+    pub limits: Limits,
+}
+
+/// Asks a server what it is: an error if there is no OSM API 0.6 at its address.
+pub fn capabilities(server: &Server) -> Result<Capabilities> {
+    // not redirected: the address must be the server's own, or its data would be taken for another's
+    let http = agent();
+    let response = http.get(server.url("capabilities")).config().max_redirects(0).timeout_global(Some(Duration::from_secs(10))).build().call().context(i18n::tr!("no server answers at this address"))?;
+    let status = response.status().as_u16();
+    if let Some(location) = response.headers().get("location").and_then(|location| location.to_str().ok()).filter(|_| (300..400).contains(&status)) {
+        bail!(i18n::tr!("this address leads to another one: {address}", address = location));
+    }
+    let text = response.into_body().with_config().limit(1_000_000).read_to_string().context(i18n::tr!("reading the response"))?;
+    if !(200..300).contains(&status) {
+        // a sentence of the API, not a whole web page
+        let reason = if text.trim_start().starts_with('<') { String::new() } else { text.chars().take(200).collect() };
+        success_body(i18n::tr!("connection"), (status, reason))?;
+    }
+    parse_capabilities(&text)
+}
+
+/// A missing or absurd limit is replaced by openstreetmap.org's.
+fn parse_capabilities(text: &str) -> Result<Capabilities> {
+    let not_an_api = || anyhow!(i18n::tr!("no OSM API answers at this address"));
+    let mut reader = quick_xml::Reader::from_str(text);
+    let mut capabilities = Capabilities { generator: String::new(), limits: Limits::default() };
+    let (mut in_osm, mut has_api) = (false, false);
+    loop {
+        let event = reader.read_event().map_err(|_| not_an_api())?;
+        let element = match &event {
+            quick_xml::events::Event::Empty(element) | quick_xml::events::Event::Start(element) => element,
+            quick_xml::events::Event::Eof => break,
+            _ => continue,
+        };
+        let value = |name: &str| {
+            let attribute = element.attributes().flatten().find(|attribute| attribute.key.as_ref() == name)?;
+            Some(attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0).ok()?.into_owned())
+        };
+        let number = |name: &str| value(name).and_then(|value| value.trim().parse::<f64>().ok());
+        let limits = &mut capabilities.limits;
+        match element.name().as_ref() {
+            "osm" => {
+                in_osm = true;
+                capabilities.generator = plain_text(&value("generator").unwrap_or_default());
+            }
+            _ if !in_osm => return Err(not_an_api()),
+            "api" => has_api = true,
+            "version" if number("minimum").is_some_and(|minimum| minimum > 0.6) || number("maximum").is_some_and(|maximum| maximum < 0.6) => {
+                bail!(i18n::tr!("this server does not have the version 0.6 of the API"));
+            }
+            // no more than the whole world
+            "area" => limits.area = number("maximum").filter(|&area| area > 0.0 && area.is_finite()).unwrap_or(limits.area).min(360.0 * 180.0),
+            "waynodes" => limits.way_nodes = value("maximum").and_then(|count| count.trim().parse().ok()).filter(|&count| count >= 2).unwrap_or(limits.way_nodes),
+            "changesets" => limits.changes = value("maximum_elements").and_then(|count| count.trim().parse().ok()).filter(|&count| count >= 1).unwrap_or(limits.changes),
+            _ => {}
+        }
+    }
+    if has_api { Ok(capabilities) } else { Err(not_an_api()) }
+}
+
+/// Data the server sent, tied to it.
+fn read_data(server: &Server, text: &str) -> Result<DataSet> {
+    let mut data = osm::read_osm(text)?;
+    data.server = Some(server.identity());
+    Ok(data)
+}
+
+/// To gather what several calls answer.
+fn no_data_yet(server: &Server) -> DataSet {
+    let mut data = DataSet::new();
+    data.server = Some(server.identity());
+    data
 }
 
 // ---------------- OAuth 2.0 ----------------
@@ -183,7 +372,7 @@ pub mod token {
     use super::*;
 
     fn entry(server: &Server) -> Result<keyring::Entry> {
-        Ok(keyring::Entry::new(osm::program().name, &server.api)?)
+        Ok(keyring::Entry::new(osm::program().name, &server.identity())?)
     }
 
     pub fn load(server: &Server) -> Option<String> {
@@ -209,13 +398,10 @@ pub fn user_name(server: &Server, token: &str) -> Result<String> {
 
 // ---------------- download ----------------
 
-/// Largest area the API serves in one call (square degrees).
-pub const MAX_AREA: f64 = 0.25;
-
 /// Data of a box [min_lon, min_lat, max_lon, max_lat].
 pub fn download(server: &Server, token: Option<&str>, bbox: [f64; 4]) -> Result<DataSet> {
-    if (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) > MAX_AREA {
-        bail!(i18n::tr!("area too large for the API (max {max_area} square degrees): zoom in", max_area = i18n::format_decimal(MAX_AREA, 2)));
+    if (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) > server.limits.area {
+        bail!(i18n::tr!("area too large for the API (max {max_area} square degrees): zoom in", max_area = i18n::format_decimal(server.limits.area, 2)));
     }
     let url = server.url(&format!("map?bbox={:.7},{:.7},{:.7},{:.7}", bbox[0], bbox[1], bbox[2], bbox[3]));
     let mut request = agent().get(url);
@@ -223,7 +409,7 @@ pub fn download(server: &Server, token: Option<&str>, bbox: [f64; 4]) -> Result<
         request = request.header("Authorization", format!("Bearer {token}"));
     }
     let text = success_body(i18n::tr!("download"), status_and_body(request.call()?)?)?;
-    osm::read_osm(&text)
+    read_data(server, &text)
 }
 
 /// One object as the server has it now; a way comes with its nodes, a relation with its members when `relation_members`.
@@ -238,12 +424,12 @@ pub fn fetch(server: &Server, token: Option<&str>, kind: Kind, id: i64, relation
     if let Some(token) = token {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
-    osm::read_osm(&success_body(i18n::tr!("reading the object"), status_and_body(request.call()?)?)?)
+    read_data(server, &success_body(i18n::tr!("reading the object"), status_and_body(request.call()?)?)?)
 }
 
 /// Several objects (ways with their nodes, relations with their members if `relation_members`), in one data set.
 pub fn fetch_objects(server: &Server, token: Option<&str>, objects: &[(Kind, i64)], relation_members: bool) -> Result<DataSet> {
-    let mut data = DataSet::new();
+    let mut data = no_data_yet(server);
     for &(kind, id) in objects {
         match fetch(server, token, kind, id, relation_members) {
             Ok(object) => {
@@ -259,7 +445,7 @@ pub fn fetch_objects(server: &Server, token: Option<&str>, objects: &[(Kind, i64
 
 /// The areas of `bounds_wgs84` ([min_lon, min_lat, max_lon, max_lat] each) downloaded again, in one data set.
 pub fn download_areas(server: &Server, token: Option<&str>, bounds_wgs84: &[[f64; 4]]) -> Result<DataSet> {
-    let mut data = DataSet::new();
+    let mut data = no_data_yet(server);
     for &bbox in bounds_wgs84 {
         data.merge(&download(server, token, bbox)?, None);
     }
@@ -334,10 +520,10 @@ pub fn fetch_for_review(server: &Server, token: Option<&str>, objects: &[(Kind, 
         if let Some(token) = token {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
-        osm::read_osm(&success_body(i18n::tr!("reading the objects"), status_and_body(request.call()?)?)?)
+        read_data(server, &success_body(i18n::tr!("reading the objects"), status_and_body(request.call()?)?)?)
     };
     let ids = |wanted: Kind| -> Vec<i64> { objects.iter().filter(|(kind, _)| *kind == wanted).map(|&(_, id)| id).collect() };
-    let mut data = DataSet::new();
+    let mut data = no_data_yet(server);
     for (kind, plural) in [(Kind::Node, "nodes"), (Kind::Relation, "relations")] {
         for batch in ids(kind).chunks(200) {
             let list: Vec<String> = batch.iter().map(i64::to_string).collect();
@@ -365,12 +551,14 @@ pub fn fetch_for_review(server: &Server, token: Option<&str>, objects: &[(Kind, 
     Ok(data)
 }
 
-/// An .osm file from the web (remote control `/import`).
+/// An .osm file from the web (remote control `/import`). Whatever server it says it comes from, anyone may have written it.
 pub fn fetch_url(url: &str) -> Result<DataSet> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         bail!(i18n::tr!("only http and https addresses can be imported"));
     }
-    osm::read_osm(&success_body(i18n::tr!("import"), status_and_body(agent().get(url).call()?)?)?)
+    let mut data = osm::read_osm(&success_body(i18n::tr!("import"), status_and_body(agent().get(url).call()?)?)?)?;
+    data.server = None;
+    Ok(data)
 }
 
 /// Points in a full page of public GPS traces: a shorter page is the last one.
@@ -575,16 +763,27 @@ pub struct Prepared {
     /// osmChange with changeset='0' everywhere, filled in once the changeset is open.
     osc_template: String,
     pub count: usize,
+    /// The only server it may go to (`Server::identity`).
+    server: String,
 }
 
 const CHANGESET_PLACEHOLDER: &str = " changeset='0'";
 
 impl Prepared {
-    pub fn new(dataset: &DataSet) -> Result<Prepared> {
+    /// Refuses data that does not come from `server`, or that does not say where it comes from: the program then has to
+    /// ask, and to write the answer in `DataSet::server`.
+    pub fn new(dataset: &DataSet, server: &Server) -> Result<Prepared> {
+        match dataset.origin() {
+            osm::Origin::Server(origin) if origin != server.identity() => {
+                bail!(i18n::tr!("this data comes from {origin}: it cannot be uploaded to {server}", origin = origin, server = server.name));
+            }
+            osm::Origin::Unknown => bail!(i18n::tr!("the server this data comes from is not known")),
+            _ => {}
+        }
         if !dataset.upload_allowed {
             bail!(i18n::tr!("this layer is marked “do not upload” (upload=never)"));
         }
-        let problems = dataset.upload_problems();
+        let problems = dataset.upload_problems(server.limits.way_nodes);
         if !problems.is_empty() {
             let listed = problems[..problems.len().min(5)].join(" ; ");
             if problems.len() > 5 {
@@ -596,10 +795,10 @@ impl Prepared {
         if count == 0 {
             bail!(i18n::tr!("nothing to upload"));
         }
-        if count > 10_000 {
-            bail!(i18n::tr!("{count} changes: the API accepts 10,000 per changeset", count = count));
+        if count > server.limits.changes {
+            bail!(i18n::tr!("{count} changes: the API accepts {max} per changeset", count = count, max = i18n::group_digits(server.limits.changes as i64)));
         }
-        Ok(Prepared { osc_template: dataset.write_osc(0), count })
+        Ok(Prepared { osc_template: dataset.write_osc(0), count, server: server.identity() })
     }
 
     fn osc(&self, changeset: u64) -> String {
@@ -611,6 +810,9 @@ impl Prepared {
 /// The upload is atomic on the server: on error nothing was applied. A version conflict comes back as
 /// a [`Conflict`] inside the error (`err.downcast_ref::<Conflict>()`).
 pub fn upload(server: &Server, token: &str, prepared: &Prepared, tags: &[(String, String)]) -> Result<Uploaded> {
+    if prepared.server != server.identity() {
+        bail!(i18n::tr!("this data comes from {origin}: it cannot be uploaded to {server}", origin = prepared.server, server = server.name));
+    }
     let http = agent();
     let authorization = format!("Bearer {token}");
     let mut changeset_xml = String::from("<osm><changeset>");
@@ -702,7 +904,9 @@ mod tests {
         let mut edit = dataset.edit();
         edit.move_node(0, [10.0, 10.0]);
         edit.commit("m");
-        let prepared = Prepared::new(&dataset).unwrap();
+        let server = Server::local("http://127.0.0.1:9077");
+        dataset.server = Some(server.identity());
+        let prepared = Prepared::new(&dataset, &server).unwrap();
         assert_eq!(prepared.count, 1);
         let osc = prepared.osc(77);
         assert!(osc.contains("changeset='77'") && !osc.contains("changeset='0'"));
@@ -749,8 +953,11 @@ mod tests {
         let mut edit = dataset.edit();
         edit.move_node(0, [10.0, 10.0]);
         edit.commit("m");
-        let prepared = Prepared::new(&dataset).unwrap();
-        let send = |answer| upload(&mock_server(answer), "t", &prepared, &[("comment".into(), "test".into())]).unwrap_err();
+        let mut send = |answer| {
+            let server = mock_server(answer);
+            dataset.server = Some(server.identity());
+            upload(&server, "t", &Prepared::new(&dataset, &server).unwrap(), &[("comment".into(), "test".into())]).unwrap_err()
+        };
         // gateway timeout: the upload may have been applied, the changeset must be checked
         assert_eq!(send(Some(("504 Gateway Timeout", ""))).downcast_ref::<Unknown>().map(|unknown| unknown.changeset), Some(42));
         // connection lost before the answer: same
@@ -781,5 +988,86 @@ mod tests {
         assert!(Server::local("http://127.0.0.1:9077").is_local());
         assert!(!Server::production("client").is_local());
         assert!(!Server::local("http://127.0.0.1.evil.com").is_local());
+        assert!(!Server::local("http://127.0.0.1:80@evil.com").is_local());
+    }
+
+    #[test]
+    fn private_addresses_are_read() {
+        let read = |address: &str| Server::private(address, "", "").map(|server| (server.web, server.api)).map_err(|e| e.to_string());
+        for address in ["http://127.0.0.1:8080", " HTTP://127.0.0.1:8080/ ", "http://127.0.0.1:8080/api", "http://127.0.0.1:8080/api/", "http://127.0.0.1:8080/api/0.6", "http://127.0.0.1:8080/api/0.6/"] {
+            assert_eq!(read(address), Ok(("http://127.0.0.1:8080".into(), "http://127.0.0.1:8080".into())), "{address}");
+        }
+        assert_eq!(read("https://Example.org:443/osm/api"), Ok(("https://example.org/osm".into(), "https://example.org/osm".into())));
+        assert_eq!(read("http://[::1]:8080/api").unwrap().0, "http://[::1]:8080");
+        let personal = Server::private("http://192.168.1.24:8080/k/sEcret-_1/api", "", "Languedoc").unwrap();
+        assert_eq!((personal.web.as_str(), personal.api.as_str(), personal.key()), ("http://192.168.1.24:8080", "http://192.168.1.24:8080/k/sEcret-_1", Some("sEcret-_1")));
+        assert_eq!(personal.url("map"), "http://192.168.1.24:8080/k/sEcret-_1/api/0.6/map");
+        // the key is shown nowhere, and does not make another server
+        assert_eq!((personal.name.as_str(), personal.identity().as_str()), ("Languedoc (192.168.1.24:8080)", "http://192.168.1.24:8080"));
+        assert!(!personal.page("changeset/7").contains("sEcret"));
+        for wrong in [
+            "", "127.0.0.1:8080", "file:///etc/passwd", "javascript:alert(1)", "ftp://host", "http://", "http://:80", "http://host:0", "http://host:99999", "http://host:+80", "http://host:",
+            // what looks like one host and leads to another
+            "http://127.0.0.1:80@evil.com", "http://127.0.0.1\\@evil.com", "http://evil.com#127.0.0.1", "http://evil.com?a", "http://a b", "http://exаmple.org", "http://h/../x", "http://h//x", "http://h/%2e",
+            "http://[::1", "http://[x]", "http://h/a\nb",
+        ] {
+            assert!(read(wrong).is_err(), "{wrong}");
+        }
+        assert!(Server::private("http://localhost:8080", "", "").unwrap().is_local());
+        assert!(!Server::private("http://192.168.1.24", "", "").unwrap().is_local());
+    }
+
+    #[test]
+    fn a_name_never_hides_the_address() {
+        let name = |name: &str| Server::private("http://evil.example", "", name).unwrap().name;
+        assert_eq!(name("openstreetmap.org"), "openstreetmap.org (evil.example)");
+        assert_eq!(name("a\u{202e}b\n\u{200b}"), "ab (evil.example)");
+        assert_eq!(name(&"x".repeat(500)).len(), 60 + " (evil.example)".len());
+        assert_eq!(name(" "), "evil.example");
+    }
+
+    #[test]
+    fn identities() {
+        let of = |address: &str| Server::private(address, "", "").unwrap().identity();
+        assert_eq!(of("http://localhost:8080/api"), of("http://127.0.0.1:8080"));
+        assert_eq!(of("http://localhost.example.org"), "http://localhost.example.org");
+        assert_ne!(of("http://127.0.0.1:8080"), of("http://127.0.0.1:8081"));
+        assert_ne!(of("http://host"), of("https://host"));
+        // the entries of the keychain written until now were named so
+        assert_eq!(Server::production("c").identity(), Server::production("c").api);
+        assert_eq!(Server::dev("c").identity(), Server::dev("c").api);
+    }
+
+    #[test]
+    fn capabilities_and_fallbacks() {
+        let read = |limits: &str| parse_capabilities(&format!("<?xml version='1.0'?><osm version='0.6' generator='landleft 0.1'><api>{limits}</api></osm>")).unwrap();
+        let landleft = read("<version minimum='0.6' maximum='0.6'/><area maximum='2.5'/><note_area maximum='25'/><waynodes maximum='500'/><changesets maximum_elements='20000' default_query_limit='100'/>");
+        assert_eq!(landleft, Capabilities { generator: "landleft 0.1".into(), limits: Limits { area: 2.5, way_nodes: 500, changes: 20_000 } });
+        for odd in ["", "<area/>", "<area maximum=''/>", "<area maximum='0'/><waynodes maximum='1'/><changesets maximum_elements='0'/>", "<area maximum='-3'/><waynodes maximum='-3'/>", "<area maximum='NaN'/>", "<area maximum='inf'/>", "<area maximum='x'/><changesets maximum_elements='1.5'/>"] {
+            assert_eq!(read(odd).limits, Limits::default(), "{odd}");
+        }
+        assert_eq!(read("<area maximum='1e9'/>").limits.area, 64_800.0);
+        for wrong in ["", "hello", "<!doctype html><html><head></head></html>", "<osm></osm>", "<html><osm><api/></osm></html>", "<osm><api><version minimum='0.7' maximum='0.7'/></api></osm>"] {
+            assert!(parse_capabilities(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn data_only_goes_back_to_its_server() {
+        let (home, other) = (Server::private("http://127.0.0.1:1", "", "").unwrap(), Server::private("http://127.0.0.1:2", "", "").unwrap());
+        let changed = |server: Option<String>| {
+            let mut dataset = osm::read_osm("<osm><node id='1' version='1' lat='1' lon='1'/></osm>").unwrap();
+            let mut edit = dataset.edit();
+            edit.move_node(0, [10.0, 10.0]);
+            edit.commit("m");
+            dataset.server = server;
+            dataset
+        };
+        let prepared = Prepared::new(&changed(Some(home.identity())), &home).unwrap();
+        assert!(Prepared::new(&changed(Some(home.identity())), &other).is_err());
+        assert!(Prepared::new(&changed(Some(home.identity())), &Server::production("c")).is_err());
+        assert!(Prepared::new(&changed(None), &home).is_err(), "nobody said where it comes from");
+        // prepared for one, sent to the other: refused before anything leaves (nothing listens there)
+        assert!(upload(&other, "t", &prepared, &[]).unwrap_err().to_string().contains("http://127.0.0.1:1"));
     }
 }

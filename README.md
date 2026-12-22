@@ -6,7 +6,7 @@ What the programs of the mapping suite share, so that they look and behave alike
 | Crate | Content |
 |---|---|
 | `osm` | data model, `.osm` / `.osm.pbf` / GeoJSON files, edits with undo, search, validation; the running program's identity |
-| `api` | client of the OSM API 0.6: login, download, upload, conflicts, notes |
+| `api` | client of the OSM API 0.6, on openstreetmap.org or a private server: capabilities, login, download, upload, conflicts, notes |
 | `i18n` | `tr!` and the French of these crates |
 | `ui` | theme, icons, dialogs, docked panels, shortcuts, command palette, bars, start-up and splash, map view and background imagery, automated checks (egui 0.34) |
 

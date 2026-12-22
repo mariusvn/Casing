@@ -74,9 +74,25 @@ fn kind_label(kind: Kind) -> &'static str {
 }
 
 impl DataSet {
+    /// Before the objects of `other` join: whose server the whole will belong to. Data of two servers can never be
+    /// uploaded once together; programs should refuse to mix them before that.
+    fn join_origins(&mut self, other: &DataSet) {
+        let joined = match (self.origin(), other.origin()) {
+            (_, Origin::New) => return,
+            (Origin::New, _) => other.server.clone(),
+            (Origin::Server(mine), Origin::Server(theirs)) => {
+                self.upload_allowed &= mine == theirs;
+                return;
+            }
+            (Origin::Unknown, _) | (_, Origin::Unknown) => None,
+        };
+        self.server = joined;
+    }
+
     /// Adds what the server sent. Objects we changed locally are left alone; the others take the server's
     /// version. `force` replaces that one object even if we changed it (conflict resolved as "theirs").
     pub fn merge(&mut self, other: &DataSet, force: Option<(Kind, i64)>) -> MergeReport {
+        self.join_origins(other);
         let mut report = MergeReport::default();
         let is_forced = |kind: Kind, id: i64| force == Some((kind, id));
         let import_tags = |strings: &mut Strings, tags: &Tags| {
@@ -177,6 +193,7 @@ impl DataSet {
     /// come along: new objects get fresh negative ids here, modified and deleted ones stay so and get uploaded
     /// from this layer. When both layers changed the same object, this layer's version is kept (`kept_mine`).
     pub fn merge_layer(&mut self, source: &DataSet) -> MergeReport {
+        self.join_origins(source);
         let mut report = MergeReport::default();
         let mut new_ids: AHashMap<(Kind, i64), i64> = AHashMap::new();
         let source_prims = (0..source.nodes.len() as u32)
@@ -286,7 +303,7 @@ impl DataSet {
     }
 
     /// Problems the API would reject (or that would break data), checked before any upload.
-    pub fn upload_problems(&self) -> Vec<String> {
+    pub fn upload_problems(&self, max_way_nodes: usize) -> Vec<String> {
         let mut problems = Vec::new();
         let is_too_long = |text: &str| text.chars().count() > 255;
         let check_tags = |problems: &mut Vec<String>, object: &str, tags: &Tags| {
@@ -312,8 +329,8 @@ impl DataSet {
             if way.nodes.len() < 2 {
                 problems.push(tr!("{object}: fewer than 2 nodes", object = object));
             }
-            if way.nodes.len() > 2000 {
-                problems.push(tr!("{object}: more than 2000 nodes (API limit)", object = object));
+            if way.nodes.len() > max_way_nodes {
+                problems.push(tr!("{object}: more than {max} nodes (API limit)", object = object, max = max_way_nodes));
             }
             if way.nodes.windows(2).any(|pair| pair[0] == pair[1]) {
                 problems.push(tr!("{object}: a node repeated twice in a row", object = object));
@@ -554,12 +571,12 @@ mod tests {
     fn upload_problems_found() {
         let mut dataset = read_osm("<osm><node id='1' version='1' lat='1' lon='1'/><node id='2' version='1' lat='1' lon='2'/>\
             <way id='10' version='1'><nd ref='1'/><nd ref='2'/></way></osm>").unwrap();
-        assert!(dataset.upload_problems().is_empty());
+        assert!(dataset.upload_problems(2000).is_empty());
         let mut edit = dataset.edit();
         edit.delete(Primitive::Node(0)); // without removing it from the way
         edit.set_tag(Primitive::Way(0), "name", Some(&"x".repeat(300)));
         edit.commit("bad");
-        let problems = dataset.upload_problems();
+        let problems = dataset.upload_problems(2000);
         assert!(problems.iter().any(|problem| problem.contains("deleted")) && problems.iter().any(|problem| problem.contains("255")), "{problems:?}");
     }
 
@@ -692,7 +709,7 @@ mod tests {
         let osc = dataset.write_osc(0);
         assert_eq!(osc.matches("<node ").count(), 3);
         assert!(!osc.contains("<way ") && !osc.contains("<relation "));
-        assert!(dataset.upload_problems().is_empty());
+        assert!(dataset.upload_problems(2000).is_empty());
         dataset.undo();
         assert_eq!(dataset.changes().total(), 0, "undo must leave nothing to upload");
 
@@ -703,7 +720,7 @@ mod tests {
         let counts = dataset.changes();
         assert_eq!((counts.create, counts.modify), (0, 0));
         assert!(counts.delete >= 2);
-        assert!(dataset.upload_problems().is_empty(), "{:?}", dataset.upload_problems());
+        assert!(dataset.upload_problems(2000).is_empty(), "{:?}", dataset.upload_problems(2000));
         for (i, node) in dataset.nodes.iter().enumerate() {
             if node.meta.deleted {
                 assert_eq!(dataset.node_use(i as u32), 0);

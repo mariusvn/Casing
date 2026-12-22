@@ -229,6 +229,9 @@ pub struct DataSet {
     /// Changeset of an upload whose outcome is unknown (timeout): uploading again could apply it twice.
     /// Saved in the file so that it survives a restart.
     pub pending_changeset: Option<u64>,
+    /// Address of the server the objects come from, which gave them their numbers (`api::Server::identity`): on another
+    /// one the same numbers are other objects. Saved in the file. See `origin`.
+    pub server: Option<String>,
     /// Bumped when the data set is rebuilt wholesale (load, big merge): caches start over.
     pub generation: u64,
     /// Bumped by each merge of downloaded data (validation results go stale).
@@ -237,6 +240,16 @@ pub struct DataSet {
     pub edit_scope: Option<EditScope>,
     /// Bumped by each commit `edit_scope` rolled back, so the UI can say why nothing happened.
     pub refused_edits: u64,
+}
+
+/// Where the numbered objects of a data set come from.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Origin<'a> {
+    /// Everything was made here: it may go to any server.
+    New,
+    Server(&'a str),
+    /// From a file that does not say (other programs, versions that did not write it).
+    Unknown,
 }
 
 /// The objects edits may change; everything created after the scope was set is in it too.
@@ -272,6 +285,16 @@ impl EditScope {
 impl DataSet {
     pub fn new() -> Self {
         DataSet { upload_allowed: true, ..Default::default() }
+    }
+
+    pub fn origin(&self) -> Origin<'_> {
+        if let Some(server) = &self.server {
+            return Origin::Server(server);
+        }
+        let mut ids = self.nodes.iter().map(|node| node.meta.id).chain(self.ways.iter().map(|way| way.meta.id));
+        // a new relation may name members that only the server has
+        let mut relation_ids = self.relations.iter().flat_map(|relation| std::iter::once(relation.meta.id).chain(relation.members.iter().map(|member| member.id)));
+        if ids.any(|id| id >= 0) || relation_ids.any(|id| id >= 0) { Origin::Unknown } else { Origin::New }
     }
 
     // ---------- reading ----------
