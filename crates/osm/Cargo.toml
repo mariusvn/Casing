@@ -1,0 +1,19 @@
+[package]
+name = "osm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+i18n = { path = "../i18n" }
+quick-xml = "0.42"
+ahash = "0.8"
+anyhow = "1"
+rstar = "0.13"
+osmpbf = "0.3"
+flate2 = "1"
+bzip2 = "0.6"
+lzma-rs = "0.3"
+serde_json = "1"
+
