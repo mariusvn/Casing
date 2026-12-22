@@ -8,7 +8,7 @@ What the programs of the mapping suite share, so that they look and behave alike
 | `osm` | data model, `.osm` / `.osm.pbf` / GeoJSON files, edits with undo, search, validation; the running program's identity |
 | `api` | client of the OSM API 0.6: login, download, upload, conflicts, notes |
 | `i18n` | `tr!` and the French of these crates |
-| `ui` | theme, icons, dialogs, start-up splash, map view and background imagery (egui 0.34) |
+| `ui` | theme, icons, dialogs, docked panels, shortcuts, command palette, bars, start-up and splash, map view and background imagery, automated checks (egui 0.34) |
 
 ## Using it
 
@@ -32,7 +32,13 @@ The name is also the keychain entry and the tile cache's folder: changing it lat
 - **Look**: `ui::theme::apply(ctx)` and `egui_extras::install_image_loaders(ctx)` once, then `ui::dialog`,
   `ui::icons::icon!("save")` (files of `crates/ui/assets/icons`).
 - **Splash**: `ui::splash_native::show` from eframe's `window_builder`, `ui::splash::show` at each frame while the card
-  is up, `ui::splash_native::close` from the second frame on, splash or not. rosm's `splash.rs` is the example.
+  is up, `ui::splash_native::close` from the second frame on, splash or not (`ui::startup` does it). rosm's `splash.rs`
+  is the example.
+- **Window**: `ui::startup::options` gives eframe's options (saved place, native loading card) and
+  `ui::startup::begin_frame` starts each frame. The program lists its actions with `ui::keymap::Action`, which gives it
+  the shortcuts, their window and `ui::palette`; it answers for its panels with `ui::panels::PanelHost`, then calls
+  `ui::panels::docks` and, after the centre, `ui::panels::drop_overlay`. landleft's `app.rs` is the example.
+- **Checks**: `ui::automation::Script` plays input written as text, `Screenshot` saves the window and quits.
 - **Translations**: a test of each program calls `i18n::check::assert_translated(crates_directory, french::CATALOGS)`.
 
 ## Changing it

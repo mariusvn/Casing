@@ -337,6 +337,14 @@ pub fn table<const N: usize>(ui: &mut Ui, column_fractions: &[f32; N], head: Opt
 
 /// Two-way segmented switch ("Map | Coordinates"); returns true when `second` changed.
 pub fn segmented_switch(ui: &mut Ui, second: &mut bool, labels: [&str; 2]) -> bool {
+    let mut chosen = *second as usize;
+    let changed = segmented(ui, &mut chosen, &labels);
+    *second = chosen == 1;
+    changed
+}
+
+/// Segmented choice of one label among a few; returns true when `chosen` changed.
+pub fn segmented(ui: &mut Ui, chosen: &mut usize, labels: &[&str]) -> bool {
     let mut changed = false;
     let font = egui::FontId::proportional(12.0);
     let widths: Vec<f32> = labels.iter().map(|label| ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_string(), font.clone(), theme::TEXT).size().x) + 24.0).collect();
@@ -345,16 +353,17 @@ pub fn segmented_switch(ui: &mut Ui, second: &mut bool, labels: [&str; 2]) -> bo
     let mut segment_left = rect.left();
     for (i, label) in labels.iter().enumerate() {
         let segment_rect = Rect::from_x_y_ranges(segment_left..=segment_left + widths[i], rect.y_range());
-        let response = ui.interact(segment_rect, ui.id().with(("seg", i)), Sense::click());
-        let selected = *second == (i == 1);
+        let response = ui.interact(segment_rect, ui.id().with(("seg", labels[0], i)), Sense::click());
+        let selected = *chosen == i;
         let fill = if selected { theme::SEL_BG } else if response.hovered() { theme::HOVER } else { hex_color(0x1a1c20) };
         ui.painter().rect_filled(segment_rect, 0.0, fill);
         if i > 0 {
             ui.painter().vline(segment_left, rect.y_range(), separator);
         }
         ui.painter().text(segment_rect.center(), egui::Align2::CENTER_CENTER, *label, font.clone(), if selected { theme::SEL_TEXT } else { hex_color(0xaeb3ba) });
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, *label));
         if response.clicked() && !selected {
-            *second = i == 1;
+            *chosen = i;
             changed = true;
         }
         segment_left += widths[i];

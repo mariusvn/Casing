@@ -2,7 +2,6 @@
 //! then a welcome card (start actions, recent files). Like Blender's, it goes away at the first interaction
 //! that is not on one of its buttons. The program says what the cards hold and does what the user chose.
 
-use crate::icons::icon;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, ImageSource, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui};
 use i18n::tr;
 use std::path::{Path, PathBuf};
@@ -32,10 +31,15 @@ pub enum Card<'a, C> {
 /// What the welcome card holds. `C` is the program's own type for its start actions.
 pub struct Welcome<'a, C> {
     pub starts: Vec<StartItem<'a, C>>,
+    /// Picture behind the title, cut to the header's shape (720 × 190 points); None: the drawing of the loading card.
+    pub backdrop: Option<egui::TextureId>,
     /// Title of the right-hand column ("Recent files") and its text when it is empty.
     pub recent_heading: &'a str,
     pub no_recent: &'a str,
     pub recent_files: &'a [RecentFile],
+    pub recent_icon: ImageSource<'static>,
+    /// Recent files are named without their extension (they all have the same).
+    pub hide_extension: bool,
     /// (label, address)
     pub links: &'a [(&'a str, &'a str)],
     pub show_at_startup: &'a mut bool,
@@ -198,7 +202,12 @@ fn welcome_card<C>(ui: &mut Ui, card: Rect, logo: &ImageSource<'static>, welcome
     painter.rect_filled(card, CornerRadius::ZERO, CARD_BG);
     let header = Rect::from_min_size(card.min, vec2(card.width(), HEADER_HEIGHT));
     painter.rect_filled(header, CornerRadius::ZERO, BACKDROP_BG);
-    backdrop(&painter, header, [-68.0, 60.0, 480.0, 127.0]);
+    match welcome.backdrop {
+        Some(picture) => {
+            painter.image(picture, header, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        None => backdrop(&painter, header, [-68.0, 60.0, 480.0, 127.0]),
+    }
     painter.hline(header.x_range(), header.bottom() - 0.5, Stroke::new(1.0_f32, crate::theme::BORDER));
     title_block(ui, logo, pos2(card.left() + 32.0, header.bottom() - 26.0 - 54.0));
 
@@ -229,7 +238,8 @@ fn welcome_card<C>(ui: &mut Ui, card: Rect, logo: &ImageSource<'static>, welcome
         if row.bottom() > recent_column.bottom() - 4.0 {
             break;
         }
-        let response = item(ui, row, icon!("layers"), crate::theme::SEL_ICON, file_name(&recent.path), Some(short_folder(&recent.path)), &age_label(recent.when, now), true);
+        let name = if welcome.hide_extension { recent.path.file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { file_name(&recent.path) };
+        let response = item(ui, row, welcome.recent_icon.clone(), crate::theme::SEL_ICON, name, Some(short_folder(&recent.path)), &age_label(recent.when, now), true);
         if response.clicked() {
             choice = Some(Choice::OpenRecent(recent.path.clone()));
         }
@@ -288,9 +298,10 @@ fn item(ui: &mut Ui, rect: Rect, icon_source: ImageSource<'static>, icon_color: 
     let label_galley = painter.layout_no_wrap(label, FontId::proportional(12.0), text_color);
     painter.galley(pos2(x, rect.center().y - label_galley.size().y / 2.0), label_galley.clone(), text_color);
     x += label_galley.size().x + 9.0;
-    let note_galley = painter.layout_no_wrap(note.to_string(), FontId::proportional(11.0), VERSION);
+    let note_color = if enabled { VERSION } else { crate::theme::DISABLED };
+    let note_galley = painter.layout_no_wrap(note.to_string(), FontId::proportional(11.0), note_color);
     let note_left = rect.right() - 8.0 - note_galley.size().x;
-    painter.galley(pos2(note_left, rect.center().y - note_galley.size().y / 2.0), note_galley, VERSION);
+    painter.galley(pos2(note_left, rect.center().y - note_galley.size().y / 2.0), note_galley, note_color);
     if let Some(path) = path {
         let mut job = egui::text::LayoutJob::simple_singleline(path, FontId::proportional(11.0), PATH_TEXT);
         job.wrap = egui::text::TextWrapping::truncate_at_width((note_left - 8.0 - x).max(0.0));
