@@ -14,6 +14,7 @@ pub mod search;
 pub mod validate;
 pub mod tag_checker;
 pub mod parts;
+#[cfg(feature = "josm-rules")]
 mod tag_checks;
 mod sync;
 

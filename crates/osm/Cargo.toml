@@ -5,6 +5,11 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+# JOSM's tag checker rules in the validation. They are under the GPL: a program that turns this on is distributed under
+# the GPL as a whole.
+josm-rules = ["i18n/josm-rules"]
+
 [dependencies]
 i18n = { path = "../i18n" }
 quick-xml = "0.42"

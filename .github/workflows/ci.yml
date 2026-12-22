@@ -14,4 +14,6 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # once as landleft uses the crates, once with JOSM's rules as rosm does
       - run: cargo test --workspace
+      - run: cargo test --workspace --features osm/josm-rules

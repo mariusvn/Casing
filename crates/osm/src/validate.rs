@@ -640,9 +640,11 @@ mod tests {
             "<node id='6' version='1' lat='1' lon='1'><tag k='highway' v='ford'/><tag k='name ' v='x'/></node>"
         ));
         let codes = found_codes(&dataset);
-        for code in [IssueCode::CrossingHighways, IssueCode::CrossingHighwayWaterway, IssueCode::DeprecatedTag, IssueCode::SuspiciousTag] {
+        for code in [IssueCode::CrossingHighways, IssueCode::CrossingHighwayWaterway, IssueCode::SuspiciousTag] {
             assert!(codes.contains(&code), "{code:?} not in {codes:?}");
         }
+        // highway=ford on a node: one of JOSM's rules
+        assert_eq!(codes.contains(&IssueCode::DeprecatedTag), cfg!(feature = "josm-rules"), "{codes:?}");
         let part = "<tag k='building:part' v='yes'/><tag k='height' v='5'/><tag k='min_height' v='6'/><tag k='roof:height' v='2'/>";
         let dataset = dataset_from_xml(&format!(
             "{}{}{}{}{}{}{}{}{}{}",

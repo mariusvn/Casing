@@ -17,7 +17,10 @@ What the programs of the mapping suite share, so that they look and behave alike
 ui = { git = "https://github.com/mariusvn/Casing", rev = "<full commit hash>" }
 ```
 
-Pin every crate to the same commit. First thing in `main`, say which program runs, and add its French texts:
+Pin every crate to the same commit. `osm` has one feature, `josm-rules`, off by default: it adds JOSM's rules on
+deprecated and wrong tags to the validation, and puts the program under the GPL.
+
+First thing in `main`, say which program runs, and add its French texts:
 
 ```rust
 osm::set_program(osm::Program { name: "rosm", version: VERSION, description: "OpenStreetMap editor" });
@@ -53,4 +56,5 @@ This repository must stay in git's SHA-1 format: Cargo refuses SHA-256 repositor
 
 ## Licence
 
-[MIT](LICENSE), except the files listed in [NOTICE](NOTICE): `osm` embeds tag rules from JOSM, under the GPL.
+[MIT](LICENSE), except the files listed in [NOTICE](NOTICE): JOSM's tag rules, under the GPL, compiled only with the
+`josm-rules` feature.

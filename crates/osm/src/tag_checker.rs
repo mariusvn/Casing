@@ -1,5 +1,6 @@
 //! JOSM's tag checker rules (deprecated and wrong tags), read from the table generated out of its MapCSS
-//! (`tag_checks.rs`, tools/import_josm_validator.py), with their messages and one-click fixes.
+//! (`tag_checks.rs`, tools/import_josm_validator.py), with their messages and one-click fixes. The table is under the
+//! GPL: without the `josm-rules` feature it is empty and no rule fails.
 
 use crate::*;
 use std::sync::OnceLock;
@@ -32,7 +33,10 @@ pub struct TagCheck {
     pub fix_change_key: &'static [(&'static str, &'static str)],
 }
 
+#[cfg(feature = "josm-rules")]
 pub use crate::tag_checks::TAG_CHECKS;
+#[cfg(not(feature = "josm-rules"))]
+pub static TAG_CHECKS: &[TagCheck] = &[];
 
 impl TagCheck {
     pub fn has_fix(&self) -> bool {
@@ -164,7 +168,7 @@ pub fn fix(edit: &mut Edit, prim: Primitive, rule_index: usize) {
     edit.set_tags(prim, tags);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "josm-rules"))]
 mod tests {
     use super::*;
 

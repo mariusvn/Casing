@@ -1,0 +1,27 @@
+//! JOSM's tag checker messages (osm's `tag_checks.rs`), from JOSM under the GPL: only with the `josm-rules` feature.
+
+pub const ENTRIES: &[(&str, &str)] = &[
+    ("{0} is deprecated", "{0} est obsolète"),
+    ("{0}={1} is unspecific. Please replace '{1}' by a specific value.", "{0}={1} n'est pas précis. Remplacez '{1}' par une valeur précise."),
+    ("{0} is deprecated for {1}", "{0} est obsolète pour {1}"),
+    ("{0} is not a building type.", "{0} n'est pas un type de bâtiment."),
+    ("Unspecific tag {0}", "Attribut imprécis {0}"),
+    ("{0} together with {1}", "{0} avec {1}"),
+    ("{0} is deprecated. Use the {1}: key prefix instead.", "{0} est obsolète. Utilisez plutôt le préfixe de clé {1}:."),
+    ("{0} should be replaced by {1}", "{0} devrait être remplacé par {1}"),
+    ("{0} is deprecated. Please specify interval by using opening_hours syntax", "{0} est obsolète. Indiquez l'intervalle avec la syntaxe opening_hours"),
+    ("{0}={1} is unspecific. Instead of '{1}' please give more information about what exactly should be fixed.", "{0}={1} n'est pas précis. Au lieu de '{1}', indiquez précisément ce qui doit être corrigé."),
+    ("{0} should be replaced with {1}", "{0} devrait être remplacé par {1}"),
+    ("{0} is inaccurate. Use separate tags for each specific type, e.g. {1} or {2}.", "{0} est imprécis. Utilisez un attribut par type, par exemple {1} ou {2}."),
+    ("unusual value of {0}", "valeur inhabituelle de {0}"),
+    ("{0} is unspecific", "{0} n'est pas précis"),
+    ("{0} is not recommended. Use the Reverse Ways function from the Tools menu.", "{0} est déconseillé. Utilisez Inverser les chemins dans le menu Outils."),
+    ("{0} is deprecated. Please use instead a multipolygon.", "{0} est obsolète. Utilisez plutôt un multipolygone."),
+    ("{0} as a tag on an object. Roles are specified in the relation members list instead.", "{0} comme attribut d'un objet. Les rôles se donnent dans la liste des membres de la relation."),
+    ("{0} = {1}; remove {0}", "{0} = {1} ; supprimez {0}"),
+    ("wrong value: {0}", "valeur erronée : {0}"),
+    ("The key {0} has an uncommon value.", "La clé {0} a une valeur peu courante."),
+    ("Definition of {0} is unclear", "La définition de {0} n'est pas claire"),
+    ("'{0}' is meaningless, use more specific tags, e.g. '{1}'", "'{0}' ne veut rien dire, utilisez des attributs plus précis, par exemple '{1}'"),
+    ("'{0}' does not specify the official mode of transportation, use '{1}' for example", "'{0}' n'indique pas le mode de transport officiel, utilisez par exemple '{1}'"),
+];

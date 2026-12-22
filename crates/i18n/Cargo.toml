@@ -5,4 +5,8 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+# turned on by osm's feature of the same name
+josm-rules = []
+
 [dependencies]
