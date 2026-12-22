@@ -24,10 +24,22 @@ pub struct Source {
     pub conns: usize,
     /// Added by the user (saved with the settings).
     pub custom: bool,
+    /// The map of a server whose data is being edited: never kept on disk, where it would be out of date for a month
+    /// (so `Imagery::colour_at` does not know it). See `Imagery::forget`.
+    pub live: bool,
+    /// OAuth token of that server, when it only shows its map to its users.
+    pub token: Option<String>,
+}
+
+impl Source {
+    /// Where a tile is kept on disk; empty: nowhere.
+    fn cache_path(&self, cache_directory: Option<&PathBuf>, z: u8, x: u32, y: u32) -> PathBuf {
+        cache_directory.filter(|_| !self.live).map(|directory| directory.join(&self.id).join(z.to_string()).join(x.to_string()).join(y.to_string())).unwrap_or_default()
+    }
 }
 
 pub fn builtin() -> Vec<Source> {
-    let builtin_source = |id: &str, name: &str, url: &str, max_zoom, attribution: &str, conns| Source { id: id.into(), name: name.into(), url: url.into(), max_zoom, attribution: attribution.into(), conns, custom: false };
+    let builtin_source = |id: &str, name: &str, url: &str, max_zoom, attribution: &str, conns| Source { id: id.into(), name: name.into(), url: url.into(), max_zoom, attribution: attribution.into(), conns, custom: false, live: false, token: None };
     vec![
         // tile.openstreetmap.org usage policy: identified client, at most 2 connections
         builtin_source("osm", "OpenStreetMap (standard)", "https://tile.openstreetmap.org/{z}/{x}/{y}.png", 19, i18n::tr!("© OpenStreetMap contributors"), 2),
@@ -92,6 +104,8 @@ fn tile_box(z: u8, x: u32, y: u32) -> [f64; 4] {
 struct Job {
     key: TileKey,
     url: String,
+    token: Option<String>,
+    /// Empty: not kept on disk.
     cache_path: PathBuf,
     max_connections: usize,
 }
@@ -176,7 +190,11 @@ fn fetch_tile(agent: &ureq::Agent, job: &Job, shared: &Shared) -> Fetched {
         shared.active_downloads.fetch_sub(1, Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(15));
     }
-    let response = agent.get(&job.url).call();
+    let mut request = agent.get(&job.url);
+    if let Some(token) = &job.token {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let response = request.call();
     shared.active_downloads.fetch_sub(1, Ordering::SeqCst);
     match response {
         Ok(mut response) if response.status() == 200 => match response.body_mut().with_config().limit(8 << 20).read_to_vec() {
@@ -287,6 +305,11 @@ impl Imagery {
     /// Draws `source_index` (index into `sources`) under the data of `view`, with an opacity and the source's offset.
     pub fn draw(&mut self, ctx: &egui::Context, painter: &Painter, view: &View, source_index: usize, opacity: f32) {
         let Some(source) = self.sources.get(source_index).cloned() else { return };
+        self.draw_source(ctx, painter, view, &source, opacity);
+    }
+
+    /// The same for a source that is not in `sources`, so not in the program's list either.
+    pub fn draw_source(&mut self, ctx: &egui::Context, painter: &Painter, view: &View, source: &Source, opacity: f32) {
         let source_id: Arc<str> = source.id.as_str().into();
         let offset_metres = self.offset(&source.id);
         let mercator_scale = osm::mercator_scale_factor(view.center);
@@ -323,7 +346,7 @@ impl Imagery {
                     Some(TileSlot::Missing(failed_at)) if now - *failed_at < RETRY_DELAY => {}
                     _ => {
                         let distance_to_center = (rect.center() - center).length();
-                        self.wanted_tiles.push((distance_to_center, self.job(&source, &source_id, z, x, y)));
+                        self.wanted_tiles.push((distance_to_center, self.job(source, &source_id, z, x, y)));
                     }
                 }
                 // nearest loaded ancestor, scaled up; where the server gives no tile at this zoom (a source whose
@@ -336,7 +359,7 @@ impl Imagery {
                     match self.tiles.get(&ancestor_key) {
                         None if ask_ancestor => {
                             let distance_to_center = (rect.center() - center).length();
-                            self.wanted_tiles.push((distance_to_center, self.job(&source, &source_id, ancestor_z, ancestor_x, ancestor_y)));
+                            self.wanted_tiles.push((distance_to_center, self.job(source, &source_id, ancestor_z, ancestor_x, ancestor_y)));
                             ask_ancestor = false;
                         }
                         _ => {}
@@ -358,8 +381,13 @@ impl Imagery {
     }
 
     fn job(&self, source: &Source, source_id: &Arc<str>, z: u8, x: u32, y: u32) -> Job {
-        let cache_path = self.cache_directory.as_ref().map(|directory| directory.join(&source.id).join(z.to_string()).join(x.to_string()).join(y.to_string())).unwrap_or_default();
-        Job { key: (source_id.clone(), z, x, y), url: tile_url(source, z, x, y), cache_path, max_connections: source.conns }
+        let cache_path = source.cache_path(self.cache_directory.as_ref(), z, x, y);
+        Job { key: (source_id.clone(), z, x, y), url: tile_url(source, z, x, y), token: source.token.clone(), cache_path, max_connections: source.conns }
+    }
+
+    /// Drops the loaded tiles of a source: they are asked for again when drawn.
+    pub fn forget(&mut self, source_id: &str) {
+        self.tiles.retain(|key, _| *key.0 != *source_id);
     }
 
     /// Hands this frame's missing tiles to the workers (nearest the centre first); older requests are dropped.
@@ -465,7 +493,8 @@ impl Imagery {
                 .map(|(x, y)| Job {
                     key: (source_id.clone(), z, x, y),
                     url: tile_url(&source, z, x, y),
-                    cache_path: cache_directory.as_ref().map(|directory| directory.join(&source.id).join(z.to_string()).join(x.to_string()).join(y.to_string())).unwrap_or_default(),
+                    token: source.token.clone(),
+                    cache_path: source.cache_path(cache_directory.as_ref(), z, x, y),
                     max_connections: source.conns,
                 })
                 .collect();
@@ -493,7 +522,8 @@ impl Imagery {
                             let job = Job {
                                 key: (source_id.clone(), ancestor_z, ancestor_x, ancestor_y),
                                 url: tile_url(&source, ancestor_z, ancestor_x, ancestor_y),
-                                cache_path: cache_directory.as_ref().map(|directory| directory.join(&source.id).join(ancestor_z.to_string()).join(ancestor_x.to_string()).join(ancestor_y.to_string())).unwrap_or_default(),
+                                token: source.token.clone(),
+                                cache_path: source.cache_path(cache_directory.as_ref(), ancestor_z, ancestor_x, ancestor_y),
                                 max_connections: source.conns,
                             };
                             if let Fetched::Image(tile) = fetch_tile(&agent, &job, &shared) { Some(to_256(tile)) } else { None }
@@ -520,7 +550,7 @@ impl Imagery {
     pub fn add_custom(&mut self, name: &str, url: &str, max_zoom: u8) -> usize {
         let id = format!("custom.{}", name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase());
         self.sources.retain(|source| source.id != id);
-        self.sources.push(Source { id, name: name.into(), url: url.into(), max_zoom, attribution: name.into(), conns: 2, custom: true });
+        self.sources.push(Source { id, name: name.into(), url: url.into(), max_zoom, attribution: name.into(), conns: 2, custom: true, live: false, token: None });
         self.sources.len() - 1
     }
 }
@@ -544,8 +574,43 @@ mod tests {
     }
 
     #[test]
+    fn a_live_source_is_asked_each_time_with_its_token() {
+        use std::io::{BufRead, BufReader, Write};
+        let mut png = Vec::new();
+        image::RgbaImage::new(2, 2).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (sender, requests) = channel();
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                let mut connection = connection.unwrap();
+                let lines: Vec<String> = BufReader::new(connection.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+                let _ = sender.send(lines.join("\n").to_lowercase());
+                let _ = write!(connection, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", png.len());
+                let _ = connection.write_all(&png);
+            }
+        });
+        let directory = std::env::temp_dir().join(format!("casing-live-tile-test-{}", std::process::id()));
+        let imagery = Imagery { cache_directory: Some(directory.clone()), ..Default::default() };
+        let kept = Source { id: "map".into(), name: "map".into(), url: format!("{address}/{{z}}/{{x}}/{{y}}.png"), max_zoom: 19, attribution: String::new(), conns: 2, custom: false, live: false, token: None };
+        let live = Source { id: "live".into(), live: true, token: Some("sEcret".into()), ..kept.clone() };
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into();
+        for source in [&kept, &live] {
+            for _ in 0..2 {
+                let job = imagery.job(source, &source.id.as_str().into(), 3, 1, 2);
+                assert!(matches!(fetch_tile(&agent, &job, &Shared::default()), Fetched::Image(_)));
+            }
+        }
+        let authorized: Vec<bool> = requests.try_iter().map(|request| request.starts_with("get /3/1/2.png ") && request.contains("authorization: bearer secret")).collect();
+        // the first source comes from the disk the second time
+        assert_eq!(authorized, [false, true, true]);
+        assert!(directory.join("map").exists() && !directory.join("live").exists());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn urls_and_boxes() {
-        let source = Source { id: "t".into(), name: "t".into(), url: "https://{switch:a,b}.t/{z}/{x}/{-y}".into(), max_zoom: 19, attribution: String::new(), conns: 2, custom: false };
+        let source = Source { id: "t".into(), name: "t".into(), url: "https://{switch:a,b}.t/{z}/{x}/{-y}".into(), max_zoom: 19, attribution: String::new(), conns: 2, custom: false, live: false, token: None };
         assert_eq!(tile_url(&source, 2, 1, 0), "https://b.t/2/1/3");
         // Microsoft's documented example: tile 3/3/5 is quadkey 213
         assert_eq!(quadkey(3, 3, 5), "213");
