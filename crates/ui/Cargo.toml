@@ -9,8 +9,8 @@ publish = false
 i18n = { path = "../i18n" }
 osm = { path = "../osm" }
 egui = "0.34"
-# only for its settings storage; the window features are those winit needs to compile on Linux
-eframe = { version = "0.34", default-features = false, features = ["x11", "wayland"] }
+# only for its settings storage, but it does not compile without a renderer (macOS) and a window system (Linux)
+eframe = { version = "0.34", default-features = false, features = ["wgpu", "x11", "wayland"] }
 egui_extras = { version = "0.34", default-features = false, features = ["svg"] }
 ahash = "0.8"
 dirs = "6"
