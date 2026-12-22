@@ -157,6 +157,14 @@ impl Server {
         split_key(self.api.trim_end_matches('/')).1
     }
 
+    /// What a server answered, to be shown: an address in it can hold the key of a personal one.
+    fn without_key(&self, text: &str) -> String {
+        match self.key() {
+            Some(key) => text.replace(key, "…"),
+            None => text.to_string(),
+        }
+    }
+
     /// openstreetmap.org or its test server.
     pub fn is_openstreetmap(&self) -> bool {
         self.web == PRODUCTION_WEB || self.web == DEV_URL
@@ -251,7 +259,7 @@ impl Server {
     }
 
     /// The answer if it is a good one from the expected world, otherwise an error naming the failed `operation`.
-    fn checked(&self, operation: &str, token: Option<&str>, answer: Answer) -> Result<Answer> {
+    fn checked(&self, operation: &str, token: Option<&str>, mut answer: Answer) -> Result<Answer> {
         let speaks_of_worlds = answer.mark.world.is_some() || self.expected.as_ref().is_some_and(|mark| mark.world.is_some());
         if answer.status == 421 && speaks_of_worlds {
             bail!(another_world());
@@ -259,6 +267,9 @@ impl Server {
         if let (401, Some(token)) = (answer.status, token) {
             self.learned().refused_token = Some(token.to_string());
             bail!(i18n::tr!("your login on {server} is no longer valid: log in again", server = self.name));
+        }
+        if !(200..300).contains(&answer.status) {
+            answer.text = self.without_key(&answer.text);
         }
         let text = success_body(operation, (answer.status, answer.text))?;
         if self.expected.as_ref().is_some_and(|expected| *expected != answer.mark) {
@@ -337,7 +348,7 @@ pub fn capabilities(server: &Server) -> Result<Capabilities> {
     let response = server.with_headers(http.get(server.url("capabilities")), None).config().max_redirects(0).timeout_global(Some(Duration::from_secs(10))).build().call().context(i18n::tr!("no server answers at this address"))?;
     let status = response.status().as_u16();
     if let Some(location) = response.headers().get("location").and_then(|location| location.to_str().ok()).filter(|_| (300..400).contains(&status)) {
-        bail!(i18n::tr!("this address leads to another one: {address}", address = location));
+        bail!(i18n::tr!("this address leads to another one: {address}", address = server.without_key(location)));
     }
     let mut answer = server.read(response, 1_000_000)?;
     if !(200..300).contains(&status) {
@@ -657,14 +668,13 @@ pub fn fetch_for_review(server: &Server, token: Option<&str>, objects: &[(Kind, 
     Ok(data)
 }
 
-/// An .osm file from the web (remote control `/import`). Whatever server it says it comes from, anyone may have written it.
+/// An .osm file from the web (remote control `/import`). It stays tied to the server it names, like a file of the disk:
+/// without its mark, a private server's data would be taken for openstreetmap.org's.
 pub fn fetch_url(url: &str) -> Result<DataSet> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         bail!(i18n::tr!("only http and https addresses can be imported"));
     }
-    let mut data = osm::read_osm(&success_body(i18n::tr!("import"), status_and_body(agent().get(url).call()?)?)?)?;
-    data.server = None;
-    Ok(data)
+    osm::read_osm(&success_body(i18n::tr!("import"), status_and_body(agent().get(url).call()?)?)?)
 }
 
 /// Points in a full page of public GPS traces: a shorter page is the last one.
@@ -951,7 +961,8 @@ pub fn upload(server: &Server, token: &str, prepared: &Prepared, tags: &[(String
     };
     // close in every case: an open empty changeset would linger for an hour
     let close_result = server.with_headers(http.put(server.url(&format!("changeset/{id}/close"))), Some(token)).send_empty().map_err(anyhow::Error::from).and_then(status_and_body);
-    if matches!(answer.status, 502..=504) {
+    // 520 and more: Cloudflare's own, 524 when the server took too long
+    if matches!(answer.status, 502..=504 | 520..=530) {
         return Err(unknown(i18n::tr!("the server answered {status}", status = answer.status)));
     }
     if answer.status == 409 {
@@ -1092,7 +1103,9 @@ mod tests {
             upload(&server, "t", &Prepared::new(&dataset, &server).unwrap(), &[("comment".into(), "test".into())]).unwrap_err()
         };
         // gateway timeout: the upload may have been applied, the changeset must be checked
-        assert_eq!(send(Some(("504 Gateway Timeout", ""))).downcast_ref::<Unknown>().map(|unknown| unknown.changeset), Some(42));
+        for status in ["504 Gateway Timeout", "524 A Timeout Occurred"] {
+            assert_eq!(send(Some((status, ""))).downcast_ref::<Unknown>().map(|unknown| unknown.changeset), Some(42), "{status}");
+        }
         // connection lost before the answer: same
         assert_eq!(send(None).downcast_ref::<Unknown>().map(|unknown| unknown.changeset), Some(42));
         // conflict: nothing was applied
@@ -1341,6 +1354,30 @@ mod tests {
         assert_eq!(server.mark().world, None);
         // without a token, it is the server that wants one
         assert!(download(&server, None, [0.0, 0.0, 0.1, 0.1]).err().unwrap().to_string().contains("401"));
+    }
+
+    #[test]
+    fn imported_data_stays_tied_to_its_server() {
+        let home = ServerMark { address: "http://a".into(), world: Some(ONE.into()) };
+        let file = osm::write_osm(&changed(Some(home.clone())));
+        let web = serve(move |_, _| Some(("200 OK", None, file.clone())));
+        let data = fetch_url(&format!("{}/town.osm", web.web)).unwrap();
+        assert_eq!(data.server, Some(home));
+        assert!(Prepared::new(&data, &Server::production("c")).is_err());
+    }
+
+    #[test]
+    fn the_key_of_a_personal_address_is_never_shown() {
+        // a server that repeats the address it was asked for, then one that redirects to it
+        let web = serve(|request, _| Some(("404 Not Found", None, format!("nothing at {request}"))));
+        let personal = Server::private(&format!("{}/k/sEcret", web.web), "", "").unwrap();
+        for error in [capabilities(&personal).err().unwrap(), download(&personal, None, [0.0, 0.0, 0.1, 0.1]).err().unwrap()] {
+            let error = format!("{error:#}");
+            assert!(error.contains("/k/…/api/0.6/") && !error.contains("sEcret"), "{error}");
+        }
+        let web = serve(|_, _| Some(("301 Moved Permanently\r\nLocation: https://host/k/sEcret/api/0.6/capabilities", None, String::new())));
+        let error = format!("{:#}", capabilities(&Server::private(&format!("{}/k/sEcret", web.web), "", "").unwrap()).err().unwrap());
+        assert!(error.contains("https://host/k/…/api") && !error.contains("sEcret"), "{error}");
     }
 
     #[test]
