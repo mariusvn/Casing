@@ -59,7 +59,23 @@ pub fn button_at(ui: &mut Ui, rect: Rect, id: egui::Id, icon: ImageSource<'stati
 
 /// Icon button laid out in the current ui, `size` points square (28 toolbar, 24 panel bars, 20 title strips).
 pub fn button(ui: &mut Ui, size: f32, icon: ImageSource<'static>, tooltip: &str, enabled: bool, pressed: bool) -> Response {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let id = ui.id().with(("icon_button", tooltip));
-    button_at(ui, rect, id, icon, tooltip, enabled, pressed)
+    // its own place gives its identity: the tooltip would be shared by the same button on each row of a list
+    let (rect, place) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    button_at(ui, rect, place.id.with("icon_button"), icon, tooltip, enabled, pressed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_button_on_two_rows_is_two_buttons() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut ids = Vec::new();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ids = (0..2).map(|_| ui.horizontal(|ui| button(ui, 24.0, icon!("copy"), "Copy", true, false).id).inner).collect();
+        });
+        assert_ne!(ids[0], ids[1]);
+    }
 }
